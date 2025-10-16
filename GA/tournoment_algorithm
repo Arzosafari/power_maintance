@@ -1,0 +1,145 @@
+# with tournoment algorithm (this approch of project is with tournoment algorithm for select the individuals)
+import random
+from deap import base, creator, tools, algorithms
+
+# ===== Problem Configuration =====
+NUM_UNITS = 7
+NUM_INTERVALS = 4
+MAINTENANCE_COSTS = [
+    [100, 120, 110, 130],  # Unit 1
+    [90, 95, 100, 105],  # Unit 2
+    [80, 85, 90, 95],  # Unit 3
+    [150, 160, 155, 165],  # Unit 4
+    [70, 75, 80, 85],  # Unit 5
+    [60, 65, 70, 75],  # Unit 6
+    [50, 55, 60, 65]  # Unit 7
+]
+MAINTENANCE_DURATION = {1: 2, 2: 2, 3: 1, 4: 1, 5: 1, 6: 1, 7: 1}
+CAPACITIES = [100, 150, 200, 250, 300, 350, 400]  # MW per unit
+DEMANDS = [500, 550, 600, 650]  # MW per interval
+BUDGET = 1000  # $
+w1, w2 = 1.5, 1.5  # Fitness weights
+
+# ===== Algorithm Setup =====
+POPULATION_SIZE = 100
+GENERATIONS = 200
+CXPB = 0.8  # Crossover probability
+MUTPB = 0.05  # Mutation probability
+
+# ===== DEAP Framework =====
+creator.create("FitnessMax", base.Fitness, weights=(1.0,))
+creator.create("Individual", list, fitness=creator.FitnessMax)
+
+
+def create_valid_schedule():
+    """Generates one valid maintenance schedule"""
+    ind = [0] * (NUM_UNITS * NUM_INTERVALS)
+    for unit in range(NUM_UNITS):
+        duration = MAINTENANCE_DURATION[unit + 1]
+        if duration == 1:
+            start = random.randint(0, NUM_INTERVALS - 1)
+            ind[unit * NUM_INTERVALS + start] = 1
+        else:  # duration == 2
+            start = random.randint(0, NUM_INTERVALS - 2)
+            ind[unit * NUM_INTERVALS + start] = 1
+            ind[unit * NUM_INTERVALS + start + 1] = 1
+    return creator.Individual(ind)
+
+
+# ===== Toolbox Configuration =====
+toolbox = base.Toolbox()
+toolbox.register("individual", create_valid_schedule)
+toolbox.register("population", tools.initRepeat, list, toolbox.individual)
+
+
+def evaluate_schedule(individual):
+    """Calculates fitness while enforcing all constraints"""
+    schedule = [individual[i * NUM_INTERVALS: (i + 1) * NUM_INTERVALS]
+                for i in range(NUM_UNITS)]
+
+    # Constraint checks
+    for unit in range(NUM_UNITS):
+        active = [j for j, val in enumerate(schedule[unit]) if val == 1]
+        required = MAINTENANCE_DURATION[unit + 1]
+
+        if len(active) != required or \
+                (required == 2 and active[1] - active[0] != 1):
+            return (-float("inf"),)  # Hard constraint violation
+
+    # Calculate total cost
+    cost = sum(MAINTENANCE_COSTS[unit][interval]
+               for unit in range(NUM_UNITS)
+               for interval in range(NUM_INTERVALS)
+               if schedule[unit][interval] == 1)
+
+    if cost > BUDGET:
+        return (-float("inf"),)  # Budget exceeded
+
+    # Calculate net reserves
+    reserves = []
+    for interval in range(NUM_INTERVALS):
+        online_capacity = sum(CAPACITIES[unit]
+                              for unit in range(NUM_UNITS)
+                              if schedule[unit][interval] == 0)
+        reserves.append(online_capacity - DEMANDS[interval])
+
+    if any(r < 0 for r in reserves):
+        return (-float("inf"),)  # Power shortage
+
+    # Fitness calculation
+    min_reserve = min(reserves)
+    return (w1 * min_reserve - w2 * cost,)
+
+
+toolbox.register("evaluate", evaluate_schedule)
+toolbox.register("mate", tools.cxTwoPoint)
+toolbox.register("mutate", tools.mutFlipBit, indpb=0.05)
+toolbox.register("select", tools.selTournament, tournsize=3)
+
+# ===== Silent Execution =====
+if __name__ == "__main__":
+    random.seed(42)  # For reproducible results
+
+    # Initialize population
+    population = toolbox.population(n=POPULATION_SIZE)
+
+    # Run without progress reporting
+    algorithms.eaSimple(
+        population, toolbox,
+        cxpb=CXPB, mutpb=MUTPB,
+        ngen=GENERATIONS,
+        verbose=False  # This silences generation output
+    )
+
+    # Extract and display best solution
+    best_solution = max(population, key=lambda ind: ind.fitness.values[0])
+
+    print("Optimized Maintenance Schedule:")
+    for unit in range(NUM_UNITS):
+        print(f"Unit {unit + 1}: {best_solution[unit * NUM_INTERVALS: (unit + 1) * NUM_INTERVALS]}")
+
+    # Calculate verification metrics
+    total_cost = 0
+    reserves = []
+    maintenance_map = []
+
+    for unit in range(NUM_UNITS):
+        unit_schedule = best_solution[unit * NUM_INTERVALS: (unit + 1) * NUM_INTERVALS]
+        maintenance_map.append(unit_schedule)
+        for interval in range(NUM_INTERVALS):
+            if unit_schedule[interval] == 1:
+                total_cost += MAINTENANCE_COSTS[unit][interval]
+
+    for interval in range(NUM_INTERVALS):
+        offline_units = sum(
+            CAPACITIES[unit]
+            for unit in range(NUM_UNITS)
+            if maintenance_map[unit][interval] == 1
+        )
+        reserves.append(sum(CAPACITIES) - offline_units - DEMANDS[interval])
+
+    print("\nPerformance Summary:")
+    print(f"- Fitness Score: {best_solution.fitness.values[0]:.1f}")
+    print(f"- Minimum Power Reserve: {min(reserves)} MW")
+    print(f"- Total Maintenance Cost: ${total_cost} (Budget: ${BUDGET})")
+    print(f"- Reserve Margins: {reserves} MW")

@@ -1,0 +1,130 @@
+import random
+from deap import base, creator, tools, algorithms
+
+# Problem parameters
+NUM_UNITS = 7
+NUM_INTERVALS = 4
+MAINTENANCE_COSTS = [
+    [100, 120, 110, 130],
+    [90, 95, 100, 105],
+    [80, 85, 90, 95],
+    [150, 160, 155, 165],
+    [70, 75, 80, 85],
+    [60, 65, 70, 75],
+    [50, 55, 60, 65]
+]
+MAINTENANCE_DURATION = {1: 2, 2: 2, 3: 1, 4: 1, 5: 1, 6: 1, 7: 1}
+CAPACITIES = [100, 150, 200, 250, 300, 350, 400]
+DEMANDS = [500, 550, 600, 650]
+BUDGET = 1000
+
+# Genetic algorithm parameters
+POPULATION_SIZE = 100
+GENERATIONS = 200
+CXPB = 0.8
+MUTPB = 0.05
+
+# Define multi-objective fitness and individual
+creator.create("FitnessMulti", base.Fitness, weights=(1.0, -1.0))  # Maximize net reserve, minimize cost
+creator.create("Individual", list, fitness=creator.FitnessMulti)
+
+# Initialize a valid individual
+def valid_individual():
+    individual = [0] * (NUM_UNITS * NUM_INTERVALS)
+
+    for i in range(NUM_UNITS):
+        duration = MAINTENANCE_DURATION[i + 1]
+        if duration == 1:
+            interval = random.randint(0, NUM_INTERVALS - 1)
+            individual[i * NUM_INTERVALS + interval] = 1
+        elif duration == 2:
+            interval = random.randint(0, NUM_INTERVALS - 2)
+            individual[i * NUM_INTERVALS + interval] = 1
+            individual[i * NUM_INTERVALS + interval + 1] = 1
+
+    return creator.Individual(individual)
+
+# Initialize toolbox
+toolbox = base.Toolbox()
+toolbox.register("individual", valid_individual)
+toolbox.register("population", tools.initRepeat, list, toolbox.individual)
+
+# Fitness evaluation function
+def evaluate(individual):
+    schedule = [[individual[i * NUM_INTERVALS + j] for j in range(NUM_INTERVALS)] for i in range(NUM_UNITS)]
+
+    # Calculate total maintenance cost
+    total_cost = sum(
+        MAINTENANCE_COSTS[i][j] for i in range(NUM_UNITS) for j in range(NUM_INTERVALS) if schedule[i][j] == 1)
+
+    # Check budget constraint
+    if total_cost > BUDGET:
+        return float("-inf"), float("inf")  # Penalize heavily for exceeding budget
+
+    # Check maintenance duration constraints
+    for i in range(NUM_UNITS):
+        duration = MAINTENANCE_DURATION[i + 1]
+        maintenance_periods = [j for j in range(NUM_INTERVALS) if schedule[i][j] == 1]
+
+        if duration == 1:
+            if len(maintenance_periods) != 1:
+                return float("-inf"), float("inf")  # Penalize heavily for invalid duration
+        elif duration == 2:
+            if len(maintenance_periods) != 2 or (maintenance_periods[1] - maintenance_periods[0] != 1):
+                return float("-inf"), float("inf")  # Penalize heavily for invalid duration
+
+    # Calculate net reserve
+    net_reserves = []
+    for j in range(NUM_INTERVALS):
+        total_capacity = sum(CAPACITIES[i] for i in range(NUM_UNITS) if schedule[i][j] == 0)
+        net_reserve = total_capacity - DEMANDS[j]
+        net_reserves.append(net_reserve)
+
+    # Penalize for negative net reserve
+    if any(nr < 0 for nr in net_reserves):
+        return float("-inf"), float("inf")  # Penalize heavily for negative net reserve
+
+    # Return both objectives
+    min_net_reserve = min(net_reserves)
+    return min_net_reserve, total_cost
+
+# Register genetic operators
+toolbox.register("evaluate", evaluate)
+toolbox.register("mate", tools.cxTwoPoint)
+toolbox.register("mutate", tools.mutFlipBit, indpb=0.05)
+toolbox.register("select", tools.selNSGA2)  # Use NSGA-II selection
+
+# Main function to run NSGA-II
+def main():
+    random.seed(42)
+
+    # Initialize population
+    population = toolbox.population(n=POPULATION_SIZE)
+
+    # Evaluate initial population
+    fitnesses = list(map(toolbox.evaluate, population))
+    for ind, fit in zip(population, fitnesses):
+        ind.fitness.values = fit
+
+    # Run NSGA-II
+    algorithms.eaMuPlusLambda(
+        population, toolbox,
+        mu=POPULATION_SIZE, lambda_=POPULATION_SIZE,
+        cxpb=CXPB, mutpb=MUTPB,
+        ngen=GENERATIONS, stats=None, halloffame=None, verbose=True
+    )
+
+    # Return the Pareto-optimal solutions
+    pareto_front = tools.ParetoFront()
+    pareto_front.update(population)
+    return pareto_front
+
+# Run the algorithm
+pareto_front = main()
+
+# Display the Pareto-optimal solutions
+print("Pareto-optimal solutions:")
+for ind in pareto_front:
+    schedule = [[ind[i * NUM_INTERVALS + j] for j in range(NUM_INTERVALS)] for i in range(NUM_UNITS)]
+    print(f"Schedule: {schedule}")
+    print(f"Fitness: {ind.fitness.values}")
